@@ -1,0 +1,1 @@
+Add your own stage background media to this folder: PNG, JPG, JPEG, WEBP, GIF, MP4 or WEBM. Restart the Vite dev server after adding files; they will appear in the Stage Background > Choose custom theme media dropdown.
