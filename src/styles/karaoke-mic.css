@@ -1,0 +1,49 @@
+/* Karaoke mic panel. Reuses .stage-theme-dropdown for the shell so it matches the other stage menus. */
+.mic-button{position:relative}
+.mic-live-dot{position:absolute;right:5px;top:5px;width:7px;height:7px;border-radius:50%;background:#34d399;box-shadow:0 0 0 2px #0b0912;transition:transform .12s,box-shadow .12s}
+.mic-button[data-voice="1"] .mic-live-dot{transform:scale(1.5);box-shadow:0 0 0 3px #34d39955}
+
+.mic-panel{width:330px;max-width:min(92vw,340px);max-height:min(78vh,660px);overflow:auto;gap:11px}
+.mic-panel .mic-power{justify-content:center;padding:11px 12px;border-radius:10px;font-size:11px;font-weight:800;border:1px solid #a855f777;background:linear-gradient(110deg,#7c3aed,#a855f7);color:#fff}
+.mic-panel .mic-power.on{background:color-mix(in srgb,currentColor 10%,transparent);border-color:#34d39988;color:inherit}
+.mic-panel .mic-power:disabled{opacity:.6;cursor:wait}
+
+.mic-meter-box{display:grid;gap:6px}
+.mic-meter-bar{position:relative;height:12px;border-radius:99px;overflow:hidden;background:color-mix(in srgb,currentColor 12%,transparent)}
+.mic-meter-fill{display:block;height:100%;width:0;background:#8b5cf6;transition:width 60ms linear,background .12s}
+.mic-meter-fill[data-hot="1"]{background:#34d399}
+.mic-meter-threshold{position:absolute;top:0;bottom:0;left:0;width:2px;background:#f472b6}
+.mic-meter-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.mic-meter-status{font-size:10px;font-weight:700;opacity:.8}
+.mic-meter-status[data-state="active"]{color:#34d399;opacity:1}
+.mic-numbers{font-size:9px;font-variant-numeric:tabular-nums;opacity:.7;letter-spacing:.01em}
+.mic-link{padding:3px 8px;border-radius:99px;font-size:9px;font-weight:800;color:inherit;border:1px solid color-mix(in srgb,currentColor 24%,transparent);background:transparent}
+.mic-link:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
+
+.mic-seg{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.mic-seg button{display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 8px;border-radius:9px;font-size:10px;font-weight:700;color:inherit;border:1px solid color-mix(in srgb,currentColor 16%,transparent);background:color-mix(in srgb,currentColor 6%,transparent)}
+.mic-seg button.selected{border-color:#c084fc;background:#a855f72e}
+
+.mic-help{margin:0;font-size:9px;line-height:1.5;opacity:.7}
+.mic-field{display:grid;gap:6px;font-size:9px}
+.mic-field>span{display:flex;justify-content:space-between;opacity:.8;font-weight:700}
+.mic-field em{font-style:normal;opacity:.7}
+.mic-field select{width:100%;padding:9px;border-radius:8px;font-size:10px;color:inherit;background:color-mix(in srgb,currentColor 8%,transparent);border:1px solid color-mix(in srgb,currentColor 18%,transparent)}
+.mic-field select option{color:#222}
+.mic-field input[type=range]{width:100%;accent-color:#c084fc}
+
+.mic-warn,.mic-error-text{display:flex;gap:8px;align-items:flex-start;margin:0;padding:9px 10px;border-radius:9px;font-size:9px;line-height:1.5}
+.mic-warn{background:#f59e0b1c;border:1px solid #f59e0b55}
+.mic-error-text{background:#ef44441c;border:1px solid #ef444455}
+.mic-warn svg,.mic-error-text svg{flex:0 0 auto;margin-top:1px}
+
+.mic-readout{font-size:9px}
+.mic-readout summary{cursor:pointer;font-weight:700;opacity:.85}
+.mic-readout dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:8px 0}
+.mic-readout dt{opacity:.6}
+.mic-readout dd{margin:0}
+.mic-readout dd.mismatch{color:#f59e0b;font-weight:700}
+
+@media(max-width:760px){
+  .mic-panel{position:fixed;left:12px;right:12px;top:72px;width:auto;max-width:none}
+}

@@ -8,7 +8,6 @@ import {
   FileText,
   ListMusic,
   Mic,
-  MicOff,
   Pause,
   Play,
   Plus,
@@ -37,6 +36,8 @@ import {
 } from "../../lib/songLibrary";
 import { songs as catalogueSongs } from "../../data/catalogue";
 import { getMediaUrl, readPersonalSongs } from "../../lib/personalMusic";
+import { micEngine, useMicState } from "../../lib/micEngine";
+import MicPanel from "../../components/karaoke/MicPanel";
 
 type LyricLine = { time: number; text: string };
 type Player = { id: string; name: string; scores: number[] };
@@ -174,11 +175,12 @@ export default function KaraokePage() {
 
   const youtubeEndedRef = useRef(false);
   const autoStartHandledRef = useRef(false);
-  const micStreamRef = useRef<MediaStream | null>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const micIntervalRef = useRef<number | null>(null);
   const voiceSamplesRef = useRef(0);
   const activeSamplesRef = useRef(0);
+  // Latest values for callbacks that outlive a render (YouTube message handler, timers).
+  const scoreEnabledRef = useRef(false);
+  const singerRef = useRef("Guest singer");
+  const playingRef = useRef(false);
 
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -211,8 +213,29 @@ export default function KaraokePage() {
   const [currentSinger, setCurrentSinger] = useState("Guest singer");
   const [currentTurnScoreEnabled, setCurrentTurnScoreEnabled] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const [micOn, setMicOn] = useState(false);
-  const [micError, setMicError] = useState("");
+  const mic = useMicState();
+
+  useEffect(() => {
+    scoreEnabledRef.current = currentTurnScoreEnabled;
+    singerRef.current = currentSinger;
+    playingRef.current = playing;
+  });
+
+  // Count mic activity only while the song is actually playing, using the engine's adaptive detector.
+  useEffect(
+    () =>
+      micEngine.onTick((level) => {
+        if (level.calibrating || !playingRef.current) return;
+        voiceSamplesRef.current++;
+        if (level.active) activeSamplesRef.current++;
+      }),
+    [],
+  );
+
+  // If the mic fails or is unplugged, don't keep pretending this turn is being scored.
+  useEffect(() => {
+    if (mic.status === "error") setCurrentTurnScoreEnabled(false);
+  }, [mic.status]);
 
   const initialQueueHandled = useRef(false);
   const [stageReady, setStageReady] = useState(false);
@@ -308,7 +331,6 @@ export default function KaraokePage() {
     setLyricsText("");
     setShowResults(false);
     setResult(null);
-    setMicOn(false);
     stopMic();
 
     if (queue.length) {
@@ -576,65 +598,13 @@ export default function KaraokePage() {
     setShowBackgroundMenu(false);
   }
 
-  async function startMic() {
-    if (micStreamRef.current) return;
-    setMicError("");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-          channelCount: 1,
-        },
-      });
-      micStreamRef.current = stream;
-      const context = new AudioContext({ latencyHint: "interactive" });
-      audioContextRef.current = context;
-      await context.resume();
-      const source = context.createMediaStreamSource(stream);
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 1024;
-      source.connect(analyser);
-      const data = new Uint8Array(analyser.fftSize);
-      voiceSamplesRef.current = 0;
-      activeSamplesRef.current = 0;
-      setMicOn(true);
-      micIntervalRef.current = window.setInterval(() => {
-        if (!micStreamRef.current) return;
-        analyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) {
-          const v = (data[i] - 128) / 128;
-          sum += v * v;
-        }
-        const rms = Math.sqrt(sum / data.length);
-        voiceSamplesRef.current++;
-        if (rms > 0.025) activeSamplesRef.current++;
-      }, 100);
-    } catch {
-      setCurrentTurnScoreEnabled(false);
-      setMicOn(false);
-      setMicError(
-        "Microphone permission was not granted. You can continue singing without scoring.",
-      );
-    }
-  }
-
   function stopMic() {
-    if (micIntervalRef.current !== null)
-      window.clearInterval(micIntervalRef.current);
-    micIntervalRef.current = null;
-    micStreamRef.current?.getTracks().forEach((track) => track.stop());
-    micStreamRef.current = null;
-    void audioContextRef.current?.close();
-    audioContextRef.current = null;
-    setMicOn(false);
+    micEngine.stop();
   }
 
   function finishPerformance() {
     const score =
-      currentTurnScoreEnabled && voiceSamplesRef.current
+      scoreEnabledRef.current && voiceSamplesRef.current
         ? Math.min(
             100,
             Math.round(
@@ -642,7 +612,7 @@ export default function KaraokePage() {
             ),
           )
         : 0;
-    const name = currentSinger || "Guest singer";
+    const name = singerRef.current || "Guest singer";
     setResult({ name, score });
     setShowResults(true);
     stopMic();
@@ -824,14 +794,18 @@ export default function KaraokePage() {
     startNext();
   }
 
-  function toggleCurrentMic() {
-    if (micOn) {
-      stopMic();
+  async function toggleCurrentMic() {
+    const status = micEngine.getState().status;
+    if (status === "on" || status === "starting") {
+      micEngine.stop();
       setCurrentTurnScoreEnabled(false);
-    } else {
-      setCurrentTurnScoreEnabled(true);
-      void startMic();
+      return;
     }
+    setCurrentTurnScoreEnabled(true);
+    voiceSamplesRef.current = 0;
+    activeSamplesRef.current = 0;
+    const ok = await micEngine.start();
+    if (!ok) setCurrentTurnScoreEnabled(false);
   }
 
   function chooseLook(look: string) {
@@ -904,18 +878,7 @@ export default function KaraokePage() {
           <small> KARAOKE STAGE</small>
         </div>
         <div className="karaoke-top-actions" aria-label="Stage controls">
-          <button
-            className={`stage-icon ${currentTurnScoreEnabled ? "stage-icon-active" : ""}`}
-            onClick={toggleCurrentMic}
-            title={
-              micOn
-                ? "Turn scoring microphone off for this singer"
-                : "Enable scoring microphone for this singer"
-            }
-            aria-label="Toggle scoring microphone"
-          >
-            {micOn ? <Mic size={18} /> : <MicOff size={18} />}
-          </button>
+          <MicPanel onToggle={() => void toggleCurrentMic()} />
           <button
             className="stage-icon"
             onClick={() => setQueueOpen(true)}
@@ -1188,7 +1151,11 @@ export default function KaraokePage() {
           </div>
         </div>
 
-        {micError && <div className="mic-permission-notice">{micError}</div>}
+        {mic.status === "error" && mic.error && (
+          <div className="mic-permission-notice">
+            {mic.error} You can keep singing without scoring.
+          </div>
+        )}
 
         <section
           id="karaoke-stage"
