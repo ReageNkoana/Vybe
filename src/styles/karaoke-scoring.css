@@ -1,0 +1,54 @@
+/* Karaoke scoring: live HUD, grade chips, results breakdown. */
+
+/* ---- live HUD (sits on the stage) ---- */
+.score-hud{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:20;pointer-events:none}
+.hud-pill{display:flex;align-items:center;gap:16px;padding:7px 16px 7px 8px;border-radius:99px;color:#fff;background:#0c0816bd;border:1px solid #ffffff22;backdrop-filter:blur(10px);box-shadow:0 8px 30px #0006;white-space:nowrap}
+.score-hud[data-state="error"] .hud-pill{border-color:#f59e0b66}
+.score-hud[data-state="arming"] .hud-pill{border-color:#c084fc88;animation:hudBreathe 1.6s ease-in-out infinite}
+.hud-text{font-size:10px;font-weight:700;letter-spacing:.02em;opacity:.9}
+.hud-warn{color:#fcd58b}
+.hud-stat{display:grid;gap:1px;text-align:center;min-width:34px}
+.hud-stat small{font-size:7px;letter-spacing:.16em;font-weight:800;opacity:.6}
+.hud-stat b{display:flex;align-items:center;justify-content:center;gap:3px;font:700 17px "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums;line-height:1.1}
+.hud-streak[data-hot="1"] b{color:#fbbf24;animation:hudFlame .7s ease-in-out infinite alternate}
+.hud-mic{--lvl:0;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:#ffffff14;color:#cbbfe0;box-shadow:0 0 0 calc(var(--lvl) * 9px) #34d39933;transition:background .12s,color .12s}
+.hud-mic[data-voice="1"]{background:#34d399;color:#06281c}
+
+/* grade chip that pops when a line ends */
+.hud-chip-wrap{position:absolute;left:50%;bottom:16%;transform:translateX(-50%);z-index:20;pointer-events:none;display:grid;place-items:center;min-height:44px}
+.hud-chip{display:inline-flex;align-items:baseline;gap:8px;padding:9px 24px;border-radius:99px;font:800 19px "Space Grotesk",sans-serif;letter-spacing:.14em;color:#fff;border:1px solid #ffffff44;box-shadow:0 10px 40px #0008}
+.hud-chip em{font-style:normal;font-size:14px;letter-spacing:.02em;color:#fde68a}
+.grade-perfect{background:linear-gradient(110deg,#f59e0b,#ec4899);text-shadow:0 2px 12px #0005}
+.grade-good{background:linear-gradient(110deg,#059669,#34d399);color:#04281c}
+.grade-weak{background:linear-gradient(110deg,#b45309,#f59e0b);color:#2b1503}
+.grade-miss{background:#7f1d1d;color:#fecaca}
+
+@keyframes hudBreathe{50%{box-shadow:0 0 0 6px #c084fc22,0 8px 30px #0006}}
+@keyframes hudFlame{from{transform:translateY(0)}to{transform:translateY(-1.5px) scale(1.08)}}
+
+/* ---- results card additions ---- */
+.results-card.has-breakdown{width:min(560px,100%);max-height:94vh;overflow-y:auto}
+.rb{display:grid;gap:12px;text-align:left;margin-top:6px}
+.rb-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.rb-stat{padding:10px 6px;text-align:center;border-radius:12px;background:color-mix(in srgb,currentColor 7%,transparent);border:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.rb-stat b{display:block;font:700 18px "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums}
+.rb-stat small{font-size:8px;letter-spacing:.12em;font-weight:800;opacity:.6;text-transform:uppercase}
+.rb-reliability{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:12px;font-size:10px;line-height:1.5;border:1px solid transparent}
+.rb-reliability svg{flex:0 0 auto;margin-top:2px}
+.rb-reliability strong{display:block;font-size:11px;margin-bottom:2px}
+.rb-reliability span{opacity:.85}
+.rel-good{background:#34d3991a;border-color:#34d39955}
+.rel-fair{background:#fbbf2418;border-color:#fbbf2455}
+.rel-low{background:#ef44441c;border-color:#ef444466}
+.rel-unknown{background:color-mix(in srgb,currentColor 7%,transparent);border-color:color-mix(in srgb,currentColor 15%,transparent)}
+.rb-lines summary{cursor:pointer;font-size:10px;font-weight:800;letter-spacing:.08em;opacity:.8}
+.rb-lines ol{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px;max-height:210px;overflow:auto}
+.rb-lines li{display:grid;grid-template-columns:64px 1fr 30px;gap:10px;align-items:center;font-size:10px;padding:5px 8px;border-radius:8px;background:color-mix(in srgb,currentColor 5%,transparent)}
+.rb-grade{font-size:8px;font-weight:900;letter-spacing:.1em;text-align:center;padding:3px 0;border-radius:99px}
+.rb-line-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rb-line-score{text-align:right;font-variant-numeric:tabular-nums;font-weight:800}
+.rb-note{margin:0;font-size:9px;line-height:1.55;opacity:.7;text-align:center}
+.rb .rb-note{text-align:left}
+
+@media(max-width:560px){.hud-lines{display:none}.hud-pill{gap:12px}.rb-stats{grid-template-columns:repeat(2,1fr)}.hud-chip{font-size:16px;padding:8px 18px}}
+@media(prefers-reduced-motion:reduce){.hud-streak[data-hot="1"] b,.score-hud[data-state="arming"] .hud-pill{animation:none}.hud-mic{transition:none}}

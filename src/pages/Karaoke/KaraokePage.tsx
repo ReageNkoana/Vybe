@@ -38,6 +38,14 @@ import { songs as catalogueSongs } from "../../data/catalogue";
 import { getMediaUrl, readPersonalSongs } from "../../lib/personalMusic";
 import { micEngine, useMicState } from "../../lib/micEngine";
 import MicPanel from "../../components/karaoke/MicPanel";
+import ScoreHud from "../../components/karaoke/ScoreHud";
+import ResultsBreakdown, { type ResultMode } from "../../components/karaoke/ResultsBreakdown";
+import {
+  PerformanceRecorder,
+  hasTimedLyrics,
+  type LiveSummary,
+  type PerformanceResult,
+} from "../../lib/karaokeScoring";
 
 type LyricLine = { time: number; text: string };
 type Player = { id: string; name: string; scores: number[] };
@@ -54,7 +62,13 @@ type PartyRequest = {
   scoreEnabled: boolean;
   played?: boolean;
 };
-type Result = { name: string; score: number };
+type Result = {
+  name: string;
+  score: number;
+  mode: ResultMode;
+  detail?: PerformanceResult;
+  speakers: boolean;
+};
 
 const SESSION_KEY = "vybe-karaoke-session-v1";
 const QUEUE_KEY = "vybe-party-queue-v1";
@@ -181,6 +195,19 @@ export default function KaraokePage() {
   const scoreEnabledRef = useRef(false);
   const singerRef = useRef("Guest singer");
   const playingRef = useRef(false);
+  const youtubeRef = useRef(false);
+  const directVideoRef = useRef(false);
+  const lyricsTextRef = useRef("");
+  const recorderRef = useRef<{ sig: string; rec: PerformanceRecorder } | null>(null);
+  const clockRef = useRef({ t: 0, at: 0 });
+  const lastDoneRef = useRef(-1);
+  const calibratedRef = useRef(false);
+  const micDroppedRef = useRef(false);
+  const turnRef = useRef(0);
+  // Mirrors `countdown` but is cleared synchronously right before play() is called. The media
+  // elements' onPlay handlers read this, not React state: otherwise the "play" event can fire before
+  // React re-renders and the handler (still seeing countdown = 0) pauses the song again.
+  const countdownRef = useRef<number | null>(null);
 
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -214,28 +241,105 @@ export default function KaraokePage() {
   const [currentTurnScoreEnabled, setCurrentTurnScoreEnabled] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const mic = useMicState();
+  const [live, setLive] = useState<LiveSummary | null>(null);
+  const [arming, setArming] = useState(false);
+  const [turnNotice, setTurnNotice] = useState("");
 
   useEffect(() => {
     scoreEnabledRef.current = currentTurnScoreEnabled;
     singerRef.current = currentSinger;
     playingRef.current = playing;
+    youtubeRef.current = Boolean(youtubeVideoId);
+    directVideoRef.current = Boolean(audioUrl && mediaType === "video");
+    lyricsTextRef.current = lyricsText;
   });
 
-  // Count mic activity only while the song is actually playing, using the engine's adaptive detector.
+  useEffect(() => {
+    countdownRef.current = countdown;
+  }, [countdown]);
+
+  // Song clock. Audio/video elements are read directly; YouTube only reports every 500 ms,
+  // so between reports we interpolate from the last one.
+  useEffect(() => {
+    clockRef.current = { t: currentTime, at: performance.now() };
+  }, [currentTime]);
+
+  function getSongTime() {
+    if (!youtubeRef.current) {
+      const el = directVideoRef.current
+        ? document.querySelector<HTMLVideoElement>(".karaoke-stage video.stage-video")
+        : audioRef.current;
+      if (el && Number.isFinite(el.currentTime)) return el.currentTime;
+    }
+    const c = clockRef.current;
+    return playingRef.current ? c.t + (performance.now() - c.at) / 1000 : c.t;
+  }
+
+  /** The scorer for the current lyrics, or null when they have no real timestamps. */
+  function ensureRecorder(): PerformanceRecorder | null {
+    const raw = lyricsTextRef.current;
+    if (!raw.trim() || !hasTimedLyrics(raw)) return null;
+    const cur = recorderRef.current;
+    if (cur && cur.sig === raw) return cur.rec;
+    const rec = new PerformanceRecorder(parseLyrics(raw));
+    recorderRef.current = { sig: raw, rec };
+    return rec;
+  }
+
+  // Feed the scorer from the mic engine while the song is playing.
   useEffect(
     () =>
       micEngine.onTick((level) => {
-        if (level.calibrating || !playingRef.current) return;
-        voiceSamplesRef.current++;
-        if (level.active) activeSamplesRef.current++;
+        if (!scoreEnabledRef.current || !playingRef.current) return;
+        if (!level.calibrating) {
+          voiceSamplesRef.current++;
+          if (level.active) activeSamplesRef.current++;
+        }
+        const rec = ensureRecorder();
+        if (!rec) return;
+        const t = getSongTime();
+        rec.push(t, level.calibrating ? 0 : level.active ? 2 : 1);
+        const done = rec.completedCount(t);
+        if (done !== lastDoneRef.current) {
+          lastDoneRef.current = done;
+          setLive(rec.live(t));
+        }
       }),
     [],
   );
 
-  // If the mic fails or is unplugged, don't keep pretending this turn is being scored.
+  // When the song actually starts, re-learn "silence" with the music playing (only if there is a
+  // long enough intro for the singer to stay quiet). This closes the false-trigger window at song start.
   useEffect(() => {
-    if (mic.status === "error") setCurrentTurnScoreEnabled(false);
+    if (!playing || calibratedRef.current || !scoreEnabledRef.current) return;
+    calibratedRef.current = true;
+    const first = ensureRecorder()?.firstScorableStart ?? null;
+    if (micEngine.getState().status === "on" && getSongTime() < 1 && first !== null && first >= 2.5)
+      micEngine.recalibrate();
+  }, [playing]);
+
+  // If the mic drops mid-song, keep the turn scored (lines after the drop count as "not heard"),
+  // but remember it so the results can say so.
+  useEffect(() => {
+    if (mic.status === "error" && scoreEnabledRef.current) micDroppedRef.current = true;
   }, [mic.status]);
+
+  /** Opens the mic (asking permission) BEFORE the countdown, so a prompt never lands mid-song. */
+  async function armThenCount(turn: number) {
+    setArming(true);
+    const outcome = await Promise.race([
+      micEngine.start().then((ok) => (ok ? "ok" : "fail")),
+      new Promise<string>((resolve) => window.setTimeout(() => resolve("timeout"), 15000)),
+    ]);
+    if (turn !== turnRef.current) return; // a newer turn took over
+    setArming(false);
+    if (outcome === "timeout") {
+      micEngine.stop();
+      setTurnNotice("The microphone didn't start in time, so this turn won't be scored.");
+    }
+    if (outcome !== "ok") setCurrentTurnScoreEnabled(false);
+    setCountdown(3);
+  }
 
   const initialQueueHandled = useRef(false);
   const [stageReady, setStageReady] = useState(false);
@@ -258,6 +362,7 @@ export default function KaraokePage() {
     : 0;
 
   const hasVideo = Boolean(youtubeVideoId || (audioUrl && mediaType === "video"));
+  const timedLyrics = hasTimedLyrics(lyricsText);
   const isDirectVideo = Boolean(audioUrl && mediaType === "video");
 
   const sortedPlayers = [...players].sort((a, b) => {
@@ -451,6 +556,7 @@ export default function KaraokePage() {
     if (countdown === null) return;
     if (countdown === 0) {
       const timer = window.setTimeout(() => {
+        countdownRef.current = null;
         const audio = audioRef.current;
         if (youtubeVideoId) {
           youtubeStageRef.current?.contentWindow?.postMessage(
@@ -548,6 +654,9 @@ export default function KaraokePage() {
   }
 
   function seek(value: number) {
+    recorderRef.current?.rec.seeked(value);
+    lastDoneRef.current = -1;
+    clockRef.current = { t: value, at: performance.now() };
     setCurrentTime(value);
     if (youtubeVideoId) {
       youtubeStageRef.current?.contentWindow?.postMessage(
@@ -602,24 +711,42 @@ export default function KaraokePage() {
     micEngine.stop();
   }
 
+  function activityResult(name: string, speakers: boolean): Result {
+    return voiceSamplesRef.current
+      ? {
+          name,
+          speakers,
+          mode: "activity",
+          score: Math.min(100, Math.round((activeSamplesRef.current / voiceSamplesRef.current) * 100)),
+        }
+      : { name, speakers, mode: "none", score: 0 };
+  }
+
   function finishPerformance() {
-    const score =
-      scoreEnabledRef.current && voiceSamplesRef.current
-        ? Math.min(
-            100,
-            Math.round(
-              (activeSamplesRef.current / voiceSamplesRef.current) * 100,
-            ),
-          )
-        : 0;
     const name = singerRef.current || "Guest singer";
-    setResult({ name, score });
+    const speakers = micEngine.getState().mode === "speakers";
+    let next: Result = { name, speakers, mode: "none", score: 0 };
+    if (scoreEnabledRef.current) {
+      const rec = ensureRecorder();
+      if (rec) {
+        const detail = rec.finish({ speakers, micDropped: micDroppedRef.current });
+        next =
+          detail.scoredLines > 0
+            ? { name, speakers, mode: "lines", score: detail.score, detail }
+            : activityResult(name, speakers);
+      } else next = activityResult(name, speakers);
+    }
+    const score = next.score;
+    setResult(next);
     setShowResults(true);
     stopMic();
     setPlayers((list) => {
       const exists = list.some(
         (player) => player.name.toLowerCase() === name.toLowerCase(),
       );
+      // An unscored turn must not drag the singer's average down with a 0.
+      if (next.mode === "none")
+        return exists ? list : [...list, { id: `${Date.now()}`, name, scores: [] }];
       return exists
         ? list.map((player) =>
             player.name.toLowerCase() === name.toLowerCase()
@@ -757,7 +884,17 @@ export default function KaraokePage() {
     setCurrentSong(song);
     setLyricsText(item.lyricsText || "");
     setCurrentSinger(item.playerName);
-    setCurrentTurnScoreEnabled(false);
+    // Honour the singer's Score setting from Party Setup (it was previously ignored).
+    setCurrentTurnScoreEnabled(Boolean(item.scoreEnabled));
+    scoreEnabledRef.current = Boolean(item.scoreEnabled);
+    recorderRef.current = null;
+    calibratedRef.current = false;
+    micDroppedRef.current = false;
+    lastDoneRef.current = -1;
+    setLive(null);
+    setTurnNotice("");
+    setArming(false);
+    const turn = ++turnRef.current;
     setCurrentTime(0);
     setDuration(0);
     setPlaying(false);
@@ -774,9 +911,10 @@ export default function KaraokePage() {
 
     setShowVideo(true);
     setQueueOpen(false);
-    setCountdown(3);
     voiceSamplesRef.current = 0;
     activeSamplesRef.current = 0;
+    if (item.scoreEnabled) void armThenCount(turn);
+    else setCountdown(3);
   }
 
   function startNext() {
@@ -802,6 +940,8 @@ export default function KaraokePage() {
       return;
     }
     setCurrentTurnScoreEnabled(true);
+    scoreEnabledRef.current = true;
+    setTurnNotice("");
     voiceSamplesRef.current = 0;
     activeSamplesRef.current = 0;
     const ok = await micEngine.start();
@@ -821,7 +961,9 @@ export default function KaraokePage() {
 
   const resultMessage = !result
     ? ""
-    : result.score >= 100
+    : result.mode === "none"
+      ? "THANKS FOR SINGING!"
+      : result.score >= 100
       ? "PERFECT PERFORMANCE!"
       : result.score >= 90
         ? "THE CROWD IS LOVING IT!"
@@ -843,7 +985,7 @@ export default function KaraokePage() {
         onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
         onLoadedMetadata={(event) => setDuration(event.currentTarget.duration || 0)}
         onPlay={(event) => {
-          if (countdown !== null) {
+          if (countdownRef.current !== null) {
             event.currentTarget.pause();
             return;
           }
@@ -1156,6 +1298,7 @@ export default function KaraokePage() {
             {mic.error} You can keep singing without scoring.
           </div>
         )}
+        {turnNotice && <div className="mic-permission-notice">{turnNotice}</div>}
 
         <section
           id="karaoke-stage"
@@ -1214,7 +1357,7 @@ export default function KaraokePage() {
                   onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                   onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
                   onPlay={(e) => {
-                    if (countdown !== null) {
+                    if (countdownRef.current !== null) {
                       e.currentTarget.pause();
                       return;
                     }
@@ -1309,6 +1452,13 @@ export default function KaraokePage() {
               </div>
             )}
           </div>
+          <ScoreHud
+            enabled={currentTurnScoreEnabled}
+            arming={arming}
+            timed={timedLyrics}
+            live={live}
+            micStatus={mic.status}
+          />
           {countdown !== null && (
             <div className="stage-countdown">
               <span>{countdown === 0 ? "SING!" : countdown}</span>
@@ -1798,7 +1948,7 @@ export default function KaraokePage() {
             exit={{ opacity: 0 }}
           >
             <motion.div
-              className="results-card"
+              className={`results-card ${result.mode !== "none" ? "has-breakdown" : ""}`}
               initial={{ y: 35, scale: 0.94 }}
               animate={{ y: 0, scale: 1 }}
             >
@@ -1810,33 +1960,25 @@ export default function KaraokePage() {
               </div>
               <span className="results-eyebrow">PERFORMANCE COMPLETE</span>
               <h2>{result.name}</h2>
-              <div className="results-score">{resultDisplay}%</div>
-              <h3>
-                {result.score >= 90
-                  ? "THE CROWD IS LOVING IT!"
-                  : result.score >= 70
-                    ? "GREAT ENERGY!"
-                    : result.score >= 50
-                      ? "NICE TRY!"
-                      : "KEEP PRACTISING!"}
-              </h3>
-              <p>Microphone activity estimate</p>
-              <div className="results-meter">
-                <span style={{ width: `${result.score}%` }} />
-              </div>
-              <div className="results-reaction">
-                {result.score >= 90
-                  ? "👏 👏 🎉 🥳 🎊"
-                  : result.score >= 70
-                    ? "👏 👏 🎶"
-                    : result.score >= 50
-                      ? "👏 🙂"
-                      : "😬 Keep practising!"}
-              </div>
-              <small>
-                {resultMessage} This beta score does not yet measure lyric accuracy
-                or singing pitch.
-              </small>
+              <div className="results-score">{result.mode === "none" ? "—" : `${resultDisplay}%`}</div>
+              <h3>{resultMessage}</h3>
+              {result.mode !== "none" && (
+                <>
+                  <div className="results-meter">
+                    <span style={{ width: `${result.score}%` }} />
+                  </div>
+                  <div className="results-reaction">
+                    {result.score >= 90
+                      ? "👏 👏 🎉 🥳 🎊"
+                      : result.score >= 70
+                        ? "👏 👏 🎶"
+                        : result.score >= 50
+                          ? "👏 🙂"
+                          : "😬 Keep practising!"}
+                  </div>
+                </>
+              )}
+              <ResultsBreakdown mode={result.mode} detail={result.detail} />
               <div className="results-buttons">
                 <button
                   className="results-secondary"

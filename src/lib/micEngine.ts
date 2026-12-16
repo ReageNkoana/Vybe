@@ -311,6 +311,12 @@ class MicEngine {
     const previous = this.context;
     const { context, detached } = createAnalysisContext(allowDetached);
     await context.resume().catch(() => undefined);
+    if (context.state === "suspended") {
+      // No user gesture yet (e.g. the stage was opened directly): resume on the first click or key press.
+      const wake = () => void context.resume().catch(() => undefined);
+      window.addEventListener("pointerdown", wake, { once: true });
+      window.addEventListener("keydown", wake, { once: true });
+    }
     const analyser = context.createAnalyser();
     analyser.fftSize = 1024;
     analyser.smoothingTimeConstant = 0;
